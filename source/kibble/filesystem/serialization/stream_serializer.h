@@ -1,5 +1,6 @@
 #pragma once
 #include <istream>
+#include <limits>
 #include <ostream>
 
 #include "kibble/filesystem/serialization/archiver.h"
@@ -234,9 +235,31 @@ public:
      */
     inline bool read_blob(void* buffer, size_t size)
     {
-        stream_.read(reinterpret_cast<char*>(buffer), ssize_t(size));
+        if (size > size_t(std::numeric_limits<std::streamsize>::max()))
+        {
+            stream_.setstate(std::ios::failbit);
+            return false;
+        }
+        stream_.read(reinterpret_cast<char*>(buffer), std::streamsize(size));
         return good();
     }
+
+    /**
+     * @brief Checks that a sequence of elements can still be read from the stream
+     *
+     * @details Archivers should call this on a length prefix before they allocate memory for it,
+     * so a corrupt length is rejected instead of triggering a huge allocation.
+     * The test is overflow-safe. If it fails, the stream is put in a failed state.
+     *
+     * The end of the stream is measured once, on first use: the stream must not grow while it is being read.
+     * If the stream does not support seeking, its size is unknown and this function always succeeds.
+     *
+     * @param count Number of elements announced by the length prefix
+     * @param element_size Lower bound of the serialized size of one element, in bytes
+     * @return true if at least count * element_size bytes remain, or if the stream size is unknown
+     * @return false if fewer bytes remain, or if the stream is in a failed state
+     */
+    bool can_read(uint64_t count, size_t element_size = 1);
 
     /**
      * @brief Reads an object from the input stream and returns it
@@ -305,8 +328,18 @@ private:
      */
     bool read_version(uint32_t& version);
 
+    /**
+     * @internal
+     * @brief Measures the position of the end of the stream, once
+     */
+    void measure_end();
+
 private:
-    std::istream& stream_; ///< Reference to the input stream
+    static constexpr std::streamoff k_end_unmeasured = -2;
+    static constexpr std::streamoff k_end_unknown = -1;
+
+    std::istream& stream_;                     ///< Reference to the input stream
+    std::streamoff end_pos_{k_end_unmeasured}; ///< Position of the end of the stream, or a k_end_* marker
 };
 
 } // namespace kb

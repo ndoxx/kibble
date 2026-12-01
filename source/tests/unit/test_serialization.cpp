@@ -8,6 +8,8 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -1303,5 +1305,195 @@ TEST_CASE("Multi-version serialization", "[serialization]")
         REQUIRE(result.tags == original.tags);
 
         // Note: future field is ignored since current deserializer doesn't know about it
+    }
+}
+// Stream buffer that supports sequential reads only (no seeking)
+class SequentialBuffer : public std::streambuf
+{
+public:
+    explicit SequentialBuffer(std::string data) : data_(std::move(data))
+    {
+        setg(data_.data(), data_.data(), data_.data() + data_.size());
+    }
+
+private:
+    std::string data_;
+};
+
+TEST_CASE("Corrupt length prefixes", "[serialization]")
+{
+    // Serialize a length prefix, followed by a few bytes of payload
+    auto make_stream = [](uint64_t length, size_t payload_size)
+    {
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        kb::StreamSerializer ser(ss);
+        REQUIRE(ser.write(length));
+        const std::string payload(payload_size, 'x');
+        REQUIRE(ser.write_blob(payload.data(), payload.size()));
+        return ss;
+    };
+
+    SECTION("String length larger than the stream")
+    {
+        auto ss = make_stream(uint64_t(1) << 40, 8);
+        kb::StreamDeserializer des(ss);
+        std::string str = "untouched";
+        REQUIRE_FALSE(des.read(str));
+        REQUIRE_FALSE(des.good());
+        REQUIRE(str == "untouched");
+    }
+
+    SECTION("String length at the boundary")
+    {
+        {
+            auto ss = make_stream(8, 8);
+            kb::StreamDeserializer des(ss);
+            std::string str;
+            REQUIRE(des.read(str));
+            REQUIRE(str == "xxxxxxxx");
+        }
+        {
+            auto ss = make_stream(9, 8);
+            kb::StreamDeserializer des(ss);
+            std::string str;
+            REQUIRE_FALSE(des.read(str));
+        }
+    }
+
+    SECTION("Maximum length")
+    {
+        auto ss = make_stream(std::numeric_limits<uint64_t>::max(), 8);
+        kb::StreamDeserializer des(ss);
+        std::string str;
+        REQUIRE_FALSE(des.read(str));
+    }
+
+    SECTION("Vector of trivial elements, count times element size overflows")
+    {
+        auto ss = make_stream((uint64_t(1) << 62) + 1, 16);
+        kb::StreamDeserializer des(ss);
+        std::vector<int32_t> vec;
+        REQUIRE_FALSE(des.read(vec));
+        REQUIRE(vec.empty());
+    }
+
+    SECTION("Vector of trivial elements, count at the boundary")
+    {
+        {
+            auto ss = make_stream(4, 16);
+            kb::StreamDeserializer des(ss);
+            std::vector<int32_t> vec;
+            REQUIRE(des.read(vec));
+            REQUIRE(vec.size() == 4);
+        }
+        {
+            auto ss = make_stream(5, 16);
+            kb::StreamDeserializer des(ss);
+            std::vector<int32_t> vec;
+            REQUIRE_FALSE(des.read(vec));
+        }
+    }
+
+    SECTION("Vector of non-trivial elements")
+    {
+        auto ss = make_stream(uint64_t(1) << 40, 16);
+        kb::StreamDeserializer des(ss);
+        std::vector<std::string> vec;
+        REQUIRE_FALSE(des.read(vec));
+        REQUIRE(vec.empty());
+    }
+
+    SECTION("Map and set")
+    {
+        {
+            auto ss = make_stream(uint64_t(1) << 40, 16);
+            kb::StreamDeserializer des(ss);
+            std::unordered_map<int32_t, int32_t> map = {{1, 2}};
+            REQUIRE_FALSE(des.read(map));
+            REQUIRE(map.size() == 1); // Left untouched
+        }
+        {
+            auto ss = make_stream(uint64_t(1) << 40, 16);
+            kb::StreamDeserializer des(ss);
+            std::unordered_set<int32_t> set;
+            REQUIRE_FALSE(des.read(set));
+        }
+    }
+
+    SECTION("Filesystem path")
+    {
+        auto ss = make_stream(uint64_t(1) << 40, 8);
+        kb::StreamDeserializer des(ss);
+        std::filesystem::path path;
+        REQUIRE_FALSE(des.read(path));
+    }
+
+    SECTION("Blob size beyond the signed stream size limit")
+    {
+        auto ss = make_stream(0, 8);
+        kb::StreamDeserializer des(ss);
+        char byte;
+        REQUIRE_FALSE(des.read_blob(&byte, std::numeric_limits<size_t>::max()));
+        REQUIRE_FALSE(des.good());
+    }
+
+    SECTION("The bound is relative to the read position")
+    {
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        kb::StreamSerializer ser(ss);
+        REQUIRE(ser.write(uint32_t(0xDEADBEEF)));
+        REQUIRE(ser.write(std::string("hello")));
+
+        kb::StreamDeserializer des(ss);
+        uint32_t magic = 0;
+        std::string str;
+        REQUIRE(des.read(magic));
+        REQUIRE(des.read(str));
+        REQUIRE(str == "hello");
+    }
+
+    SECTION("Stream starting at a non-zero position")
+    {
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        ss << "JUNKJUNK";
+        kb::StreamSerializer ser(ss);
+        REQUIRE(ser.write(std::string("payload")));
+
+        ss.seekg(8);
+        kb::StreamDeserializer des(ss);
+        std::string str;
+        REQUIRE(des.read(str));
+        REQUIRE(str == "payload");
+    }
+
+    SECTION("Stream that cannot seek keeps working")
+    {
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        kb::StreamSerializer ser(ss);
+        REQUIRE(ser.write(std::string("sequential")));
+        REQUIRE(ser.write(std::vector<int32_t>{1, 2, 3}));
+
+        SequentialBuffer buffer(ss.str());
+        std::istream in(&buffer);
+        kb::StreamDeserializer des(in);
+        std::string str;
+        std::vector<int32_t> vec;
+        REQUIRE(des.read(str));
+        REQUIRE(des.read(vec));
+        REQUIRE(str == "sequential");
+        REQUIRE(vec == std::vector<int32_t>{1, 2, 3});
+    }
+
+    SECTION("Nested containers round-trip")
+    {
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        kb::StreamSerializer ser(ss);
+        std::unordered_map<std::string, std::vector<std::string>> data = {{"a", {"x", "yy"}}, {"b", {}}};
+        REQUIRE(ser.write(data));
+
+        kb::StreamDeserializer des(ss);
+        std::unordered_map<std::string, std::vector<std::string>> loaded;
+        REQUIRE(des.read(loaded));
+        REQUIRE(loaded == data);
     }
 }

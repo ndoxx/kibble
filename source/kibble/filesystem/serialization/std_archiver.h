@@ -106,6 +106,14 @@ struct Archiver<std::vector<T>>
         {
             return false;
         }
+
+        // Reject a count that exceeds the remaining data before allocating.
+        // A non-trivial element takes at least one byte.
+        constexpr size_t min_element_size = is_trivially_serializable_v<T> ? sizeof(T) : 1;
+        if (!des.can_read(size, min_element_size))
+        {
+            return false;
+        }
         object.resize(size);
 
         if constexpr (is_trivially_serializable_v<T>)
@@ -208,6 +216,13 @@ struct MapArchiver
             return false;
         }
 
+        // Reject a count that exceeds the remaining data before allocating.
+        // An entry takes at least one byte.
+        if (!des.can_read(size))
+        {
+            return false;
+        }
+
         // Clear the existing map
         object.clear();
 
@@ -276,6 +291,13 @@ struct SetArchiver
         // Read the size of the set
         uint64_t size;
         if (!des.read(size))
+        {
+            return false;
+        }
+
+        // Reject a count that exceeds the remaining data before allocating.
+        // An entry takes at least one byte.
+        if (!des.can_read(size))
         {
             return false;
         }

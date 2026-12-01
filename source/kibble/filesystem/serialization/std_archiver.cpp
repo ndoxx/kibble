@@ -39,6 +39,12 @@ bool Archiver<std::string>::read(std::string& object, StreamDeserializer& des)
         return true;
     }
 
+    // Reject a length that exceeds the remaining data before allocating
+    if (!des.can_read(size))
+    {
+        return false;
+    }
+
     // Resize the string to the expected size
     object.resize(size);
 
