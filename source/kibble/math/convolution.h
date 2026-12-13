@@ -25,7 +25,7 @@ struct SeparableGaussianKernel
     /**
      * @brief Construct a new Separable Gaussian Kernel from a full size and a standard deviation.
      *
-     * @param size Odd number less than 23
+     * @param size Odd number at most 23
      * @param sigma Strictly positive standard deviation
      */
     SeparableGaussianKernel(uint32_t size, float sigma = 1.f);
@@ -33,7 +33,7 @@ struct SeparableGaussianKernel
     /**
      * @brief Initialize this kernel from a full size and a standard deviation.
      *
-     * @param size Odd number less than 23
+     * @param size Odd number at most 23
      * @param sigma Strictly positive standard deviation
      */
     void init(uint32_t size, float sigma);

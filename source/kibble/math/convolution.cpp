@@ -57,16 +57,18 @@ void SeparableGaussianKernel::init(uint32_t size, float _sigma)
 
 std::vector<float> SeparableGaussianKernel::unfold() const
 {
-    // Total kernel size
-    std::vector<float> full_kernel(2 * half_size + 1);
+    // Total kernel size: 2 * half_size - 1 (e.g. half_size = 3 -> 5 taps)
+    std::vector<float> full_kernel(2 * half_size - 1);
+    const uint32_t center = half_size - 1;
+
     // Central coefficient (at the middle of the array)
-    full_kernel[half_size] = weights[0];
+    full_kernel[center] = weights[0];
 
     // Unfold symmetric coefficients
-    for (uint32_t ii = 1; ii <= half_size; ++ii)
+    for (uint32_t ii = 1; ii < half_size; ++ii)
     {
-        full_kernel[half_size - ii] = weights[ii];
-        full_kernel[half_size + ii] = weights[ii];
+        full_kernel[center - ii] = weights[ii];
+        full_kernel[center + ii] = weights[ii];
     }
 
     return full_kernel;
