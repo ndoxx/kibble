@@ -22,6 +22,8 @@
 #include <conio.h>
 #include <io.h>
 #include <windows.h>
+#undef min
+#undef max
 #if defined(K_COMPILER_CLANG)
 #pragma clang diagnostic pop
 #endif
